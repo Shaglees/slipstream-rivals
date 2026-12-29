@@ -1,0 +1,13 @@
+{
+  "owner": "33b1ded7b5f57517b4d9ad253c3f86c8",
+  "name": "Slipstream Rivals",
+  "description": "Race rivals down the same canyon. Shave the walls or line up with a rival to climb your multiplier. Touch the rock once and you're out.",
+  "category": "racing",
+  "build_dir": "game",
+  "engine": "three",
+  "three_version": "0.188",
+  "controls": ["touch", "keyboard"],
+  "orientation": "portrait",
+  "rating": "everyone",
+  "thumbnail": "game/cover.jpg"
+}
