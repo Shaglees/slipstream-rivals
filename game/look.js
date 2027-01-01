@@ -148,10 +148,10 @@ export function open(canvas, opts) {
 
   // Changes three's own material: "surface" sets color, roughness and slope, "glow" adds light that comes through or off it.
   function solid(params, surface, glow, head = "", vertexHead = "", vertex = "", alpha = "1.") {
-    const m = new T.MeshStandardMaterial(params), key = vertex + surface + glow + alpha;
+    const m = new T.MeshStandardMaterial(params); m.own = { uHurt: { value: 0 } }; const key = vertex + surface + glow + alpha;
     m.customProgramCacheKey = () => key;
     m.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, U);
+      Object.assign(s.uniforms, U, m.own);
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\n" + COMMON_V + vertexHead).replace("#include <project_vertex>", "#include <project_vertex>\n" + WORLD_V + vertex);
       s.fragmentShader = s.fragmentShader
         .replace("#include <common>", "#include <common>\n" + COMMON + head + /* glsl */`
@@ -333,9 +333,12 @@ export function open(canvas, opts) {
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.78, .83, .9), gSnow); metalnessFactor *= 1. - gSnow;
     roughnessFactor = mix(.45, mix(.20 + .34 * h4.a, .9, gSnow), uA.z);
     gWorldN += uA.y * vec3(h4.r - .5, 0., h2.a - .5) * .22;
+    vec4 h5 = texture2D(tH, vP.xz * .47 + vP.y * .9 + .13); float spot = h5.r * .62 + h5.a * .38, deep = 1. - smoothstep(uHurt * .34 + .24, uHurt * .34 + .33, spot);
+    burnt = deep * step(.01, uHurt); rim = burnt * (1. - burnt) * 4. * smoothstep(.25, .8, uHurt);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.022, .018, .017) * (.5 + h4.r), burnt); metalnessFactor *= 1. - burnt; roughnessFactor = mix(roughnessFactor, .95, burnt); gWorldN += burnt * vec3(h5.a - .5, 0., h4.a - .5) * 1.3;
     #endif
     gAo = smoothstep(-1.2, .35, gWorldN.y) * .7 + .3; float thin = .1;`;
-  const shipMats = [0, 1, 2, 3].map(() => solid({ roughness: 1, metalness: 0.35, vertexColors: true, side: T.DoubleSide }, SHIP_SURFACE.replace("#endif", "#endif\n"), "", "varying vec3 vP;", "varying vec3 vP;", "vP = position;", "0."));
+  const shipMats = [0, 1, 2, 3].map(() => solid({ roughness: 1, metalness: 0.35, vertexColors: true, side: T.DoubleSide }, "float burnt = 0., rim = 0.;" + SHIP_SURFACE, "outgoingLight += vec3(3.2, .75, .12) * rim * (.75 + .25 * sin(uTime * 9. + vP.z * 6.));", "varying vec3 vP; uniform float uHurt;", "varying vec3 vP;", "vP = position;", "0."));
   const glassMat = solid({ roughness: 0.1, metalness: 0.1 }, "#define GLASS\n" + SHIP_SURFACE, "", "varying vec3 vP;", "varying vec3 vP;", "vP = position;", "0.");
   for (const m of shipMats) m.color.setRGB(1, 1, 1);
   const fireMat = (c) => new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, ...KEEP_ALPHA, uniforms: { uC: { value: c }, uT: U.uTime },
@@ -369,6 +372,25 @@ export function open(canvas, opts) {
     fragmentShader: "varying vec4 vC; varying float vS; void main(){ gl_FragColor = vec4(vC.rgb * vC.a * (exp(-vS * vS * 9.) * 1.15 + .24 * (1. - vS * vS)), 0.); }" }));
   trailMesh.frustumCulled = false; trailMesh.renderOrder = 7; scene.add(trailMesh);
 
+  // ───── rocks in the way, each with a warning light around it, and bolts ─────
+  const POSTS = 40, spires = new T.InstancedMesh(rock(), rockMat, POSTS), ringGeo = new T.RingGeometry(0.86, 1.22, 28); ringGeo.rotateX(-Math.PI / 2);
+  const glowMat = (power) => new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, ...KEEP_ALPHA, uniforms: { uT: U.uTime },
+    vertexShader: "attribute vec3 aC; varying vec3 vC; void main(){ vC = aC; gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4(position, 1.); }",
+    fragmentShader: `varying vec3 vC; uniform float uT; void main(){ gl_FragColor = vec4(vC * ${power}, 0.); }` });
+  const rings = new T.InstancedMesh(ringGeo, glowMat("(.9 + .5 * sin(uT * 7.))"), POSTS), BOLTS = 72, streakGeo = new T.CylinderGeometry(0.08, 0.08, 1, 6, 1, true); streakGeo.rotateX(Math.PI / 2);
+  const streaks = new T.InstancedMesh(streakGeo, glowMat("1."), BOLTS), streakColor = new Float32Array(BOLTS * 3), ringColor = new Float32Array(POSTS * 3);
+  for (let i = 0; i < POSTS; i++) ringColor.set([2.2, 0.85, 0.12], i * 3);
+  ringGeo.setAttribute("aC", new T.InstancedBufferAttribute(ringColor, 3)); streakGeo.setAttribute("aC", new T.InstancedBufferAttribute(streakColor, 3).setUsage(T.DynamicDrawUsage));
+  spires.castShadow = spires.receiveShadow = true; rings.renderOrder = 6; streaks.renderOrder = 8; for (const m of [spires, rings, streaks]) { m.frustumCulled = false; m.count = 0; scene.add(m); }
+  function litter(r, first) {      // once a frame: what stands and flies in the part of the canyon that is drawn
+    let n = 0; const from = Math.max(0, Math.floor(first * CH_LEN / (ROW * S)));
+    for (let k = from; k < from + 92 && n < POSTS; k++) { const p = rowAt(k).post; if (!p) continue; const x = (p.x - 180) * S, z = -p.d * S, a = p.r * S;
+      Q.setFromAxisAngle(UP, k * 2.4); spires.setMatrixAt(n, M.compose(P.set(x, a * 0.45, z), Q, SC.set(a * 1.16, a * 1.35, a * 1.16))); Q.identity(); rings.setMatrixAt(n, M.compose(P.set(x, 0.05, z), Q, SC.set(a, 1, a))); n++; }
+    spires.count = rings.count = n; spires.instanceMatrix.needsUpdate = rings.instanceMatrix.needsUpdate = true;
+    n = 0; Q.identity(); for (const b of r.bolts || []) { if (n >= BOLTS) break; const c = b.mine ? MINE : COLORS[b.n % 4]; streaks.setMatrixAt(n, M.compose(P.set((b.x - 180) * S, 0.5, -b.d * S), Q, SC.set(1, 1, 1.9))); streakColor.set([c[0] * 5 + 0.9, c[1] * 5 + 0.9, c[2] * 5 + 0.9], n * 3); n++; }
+    streaks.count = n; streaks.instanceMatrix.needsUpdate = streakGeo.attributes.aC.needsUpdate = true;
+  }
+
   // ───── 9: snow in the air ─────
   const PN = 760, pos = new Float32Array(PN * 3), look = new Float32Array(PN * 4), par = []; for (let i = 0; i < PN; i++) par.push({ life: 0, max: 1, v: [0, 0, 0], size: 1, kind: 0, drag: 1 });
   const puffGeo = new T.BufferGeometry(); puffGeo.setAttribute("position", new T.BufferAttribute(pos, 3).setUsage(T.DynamicDrawUsage)); puffGeo.setAttribute("aL", new T.BufferAttribute(look, 4).setUsage(T.DynamicDrawUsage));
@@ -376,7 +398,7 @@ export function open(canvas, opts) {
   const puffs = new T.Points(puffGeo, new T.ShaderMaterial({ ...puffBlend, uniforms: { uH: { value: 400 }, uSun: U.uSun },
     vertexShader: "attribute vec4 aL; varying vec4 vL; varying float vBack, vNear; uniform float uH; uniform vec3 uSun; void main(){ vL = aL; vec4 v = modelViewMatrix * vec4(position, 1.); vNear = smoothstep(4., 11., -v.z); vBack = pow(max(dot(normalize(position - cameraPosition), uSun), 0.), 3.); gl_PointSize = aL.x > 0. ? clamp(aL.x * uH / -v.z, 1., uH * .055) : 0.; gl_Position = projectionMatrix * v; }",
     fragmentShader: `varying vec4 vL; varying float vBack, vNear; void main(){ vec2 q = gl_PointCoord * 2. - 1.; float r = dot(q, q); if (r > 1.) discard; float a = vL.y * pow(1. - r, 2.) * vNear;
-      vec3 c = mix(vec3(.40, .47, .62), vec3(1.25, .98, .80), clamp(.35 - q.y * .4 + vBack, 0., 1.)) * (1. + vBack * 1.6); if (vL.z > .5) { c = vec3(3.2, .55, 2.) ; } if (vL.z > 1.5) c = vec3(4., 1.1, .35); gl_FragColor = vec4(c * a, a); }` }));
+      vec3 c = mix(vec3(.40, .47, .62), vec3(1.25, .98, .80), clamp(.35 - q.y * .4 + vBack, 0., 1.)) * (1. + vBack * 1.6); if (vL.z > .5) { c = vec3(3.2, .55, 2.) ; } if (vL.z > 1.5) c = vec3(4., 1.1, .35); if (vL.z > 2.5) c = vec3(.045, .045, .055) + vec3(.10, .06, .03) * vBack; gl_FragColor = vec4(c * a, a); }` }));
   puffs.frustumCulled = false; puffs.renderOrder = 9; scene.add(puffs);
   let nextP = 0;
   function puff(x, y, z, vx, vy, vz, size, life, kind = 0, drag = 1.6) { const i = nextP++ % PN, p = par[i]; p.life = p.max = life; p.v[0] = vx; p.v[1] = vy; p.v[2] = vz; p.size = size; p.kind = kind; p.drag = drag; pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z; }
@@ -445,6 +467,7 @@ export function open(canvas, opts) {
     if (Math.abs(r.d - lastD) > 200) fresh = true; lastD = r.d;
     const z = -r.d * S, first = Math.floor((r.d * S - 17) / CH_LEN);
     for (let i = first; i < first + CHUNKS; i++) { const c = chunks[((i % CHUNKS) + CHUNKS) % CHUNKS]; if (c.at !== i) build(c, i); }
+    litter(r, first);
 
     // who flies
     let n = 0; U.uShips.value.forEach((v) => (v.w = 0));
@@ -452,8 +475,9 @@ export function open(canvas, opts) {
     if (!warmed) for (const s of ships) { s.g.visible = warmed = true; s.g.position.set(0, 0.4, z - 15); }   // once, unseen, so that the first race doesn't wait for them
     tc.fill(0);
     for (const o of r.ships) { if (n > 3) break; const s = ships[n], c = o.me ? MINE : COLORS[o.n % 4], x = (o.x - 180) * S, oz = -o.d * S, y = 0.42 + Math.sin(t * 2.3 + o.n * 2) * 0.05;
-      s.g.visible = true; s.g.position.set(x, y, oz); s.g.rotation.set(-0.03, -o.lean * 0.55, -o.lean * 1.25); s.mat.color.setRGB(c[0] * 0.85, c[1] * 0.85, c[2] * 0.85); s.c.set(c[0], c[1], c[2]).multiplyScalar(0.9).addScalar(0.06);
-      for (const f of s.fires) f.scale.set(1, 1, 0.8 + 0.25 * Math.sin(t * 40 + n) + r.speed * 0.0012); for (const b of s.beams) b.visible = K.beams > 0;
+      s.g.visible = true; s.g.position.set(x, y, oz); s.g.rotation.set(-0.03, -o.lean * 0.55, -o.lean * 1.25 + ((o.hull ?? 100) < 35 ? Math.sin(t * 31 + o.n) * 0.07 : 0)); s.mat.color.setRGB(c[0] * 0.85, c[1] * 0.85, c[2] * 0.85); s.c.set(c[0], c[1], c[2]).multiplyScalar(0.9).addScalar(0.06);
+      const hurt = clamp(1 - (o.hull ?? 100) / 100, 0, 1); s.mat.own.uHurt.value = hurt;
+      for (const f of s.fires) f.scale.set(o.on ? 1.5 : 1, o.on ? 1.5 : 1, (0.8 + 0.25 * Math.sin(t * 40 + n) + r.speed * 0.0012) * (o.on ? 2.3 : 1)); for (const b of s.beams) b.visible = K.beams > 0;
       s.g.scale.setScalar(o.away ? 0.8 : 1); if (o.away) { const k = (c[0] + c[1] + c[2]) / 6; s.mat.color.setRGB(k, k, k); s.c.set(0.06, 0.06, 0.06); } if (o.blink) s.g.visible = false; U.uShips.value[n].set(x, oz, o.lean, 1); U.uShipColor.value[n].copy(s.c).multiplyScalar(o.me && r.lined ? 1.6 : 1);
       const line = o.trail || []; line.forEach((q, i) => { if (i >= TR) return; const px = (q.x - 180) * S, pz = -q.d * S + 1.2, w = 0.10 + 0.34 * i / line.length, k = (n * TR + i) * 2, a = (i / line.length) ** 1.5 * (o.me && r.lined ? 1.3 : 0.75);
         for (let e = 0; e < 2; e++) { const v = (k + e) * 3; tp[v] = px + (e ? w : -w); tp[v + 1] = 0.30; tp[v + 2] = pz; const cc = o.me && r.lined ? [1.2, 1.2, 1.2] : c; tc.set([cc[0], cc[1], cc[2], a], (k + e) * 4); } });
@@ -462,19 +486,23 @@ export function open(canvas, opts) {
     for (; n < 4; n++) for (let i = 0; i < TR * 2; i++) tp.set([0, -50, z], (n * TR * 2 + i) * 3);
     trailGeo.attributes.position.needsUpdate = trailGeo.attributes.aC.needsUpdate = true;
 
+    // smoke from a hurt ship, and fire from one that is nearly done
+    if (K.parts) for (const o of r.ships) { const h = o.hull ?? 100; if (h > 70 || o.blink && h > 40) continue; const x = (o.x - 180) * S, oz = -o.d * S, sp = r.speed * S;
+      if (Math.random() < dt * mix(50, 12, h / 70)) puff(x + (Math.random() - 0.5) * 0.5, 0.65, oz + 0.5, (Math.random() - 0.5) * 0.8, 1.6 + Math.random(), -sp * 0.55, 0.28 + Math.random() * 0.3, 0.7 + Math.random() * 0.5, 3, 0.9);
+      if (h < 38 && Math.random() < dt * 34) puff(x + (Math.random() - 0.5) * 0.6, 0.5, oz + 0.3, (Math.random() - 0.5) * 1.2, 1 + Math.random() * 1.6, -sp * 0.8, 0.10 + Math.random() * 0.12, 0.22 + Math.random() * 0.2, 2, 0.8); }
     // snow off the ships
     wake += dt * (K.parts ? 95 : 0); const emit = Math.min(4, Math.floor(wake)); wake -= Math.floor(wake);
     for (const o of r.ships) for (let i = 0; i < emit; i++) { const x = (o.x - 180) * S, oz = -o.d * S, e = Math.random() < 0.5 ? -1 : 1, sp = r.speed * S; puff(x + e * (0.35 + Math.random() * 0.5), 0.12, oz + 0.9 + Math.random() * 0.8, e * (1.2 + Math.random() * 2.4) - o.lean * 5, 1.2 + Math.random() * 2.6, -sp * (0.25 + Math.random() * 0.3), 0.07 + Math.random() * 0.2, 0.35 + Math.random() * 0.45); }
-    for (let i = 0; i < PN; i++) { const p = par[i]; if (p.life <= 0) { look[i * 4] = 0; continue; } p.life -= dt; const f = Math.exp(-p.drag * dt); p.v[0] *= f; p.v[2] *= f; p.v[1] -= (p.kind > 1 ? 6 : 4.2) * dt;
-      pos[i * 3] += p.v[0] * dt; pos[i * 3 + 1] = Math.max(0.03, pos[i * 3 + 1] + p.v[1] * dt); pos[i * 3 + 2] += p.v[2] * dt; const u = Math.max(0, p.life / p.max); look[i * 4] = p.size * (p.kind ? 1 : 1.7 - u * 0.9) * 1.6; look[i * 4 + 1] = (p.kind ? 1 : 0.34) * Math.min(1, u * 2) * Math.min(1, (1 - u) * 8 + 0.2); look[i * 4 + 2] = p.kind; }
+    for (let i = 0; i < PN; i++) { const p = par[i]; if (p.life <= 0) { look[i * 4] = 0; continue; } p.life -= dt; const f = Math.exp(-p.drag * dt); p.v[0] *= f; p.v[2] *= f; p.v[1] -= (p.kind > 2 ? -0.6 : p.kind > 1 ? 6 : 4.2) * dt;
+      pos[i * 3] += p.v[0] * dt; pos[i * 3 + 1] = Math.max(0.03, pos[i * 3 + 1] + p.v[1] * dt); pos[i * 3 + 2] += p.v[2] * dt; const u = Math.max(0, p.life / p.max); look[i * 4] = p.size * (p.kind > 2 ? 2.6 - u * 1.8 : p.kind ? 1 : 1.7 - u * 0.9) * 1.6; look[i * 4 + 1] = (p.kind > 2 ? 0.62 : p.kind ? 1 : 0.34) * Math.min(1, u * 2) * Math.min(1, (1 - u) * 8 + 0.2); look[i * 4 + 2] = p.kind; }
     puffGeo.attributes.position.needsUpdate = puffGeo.attributes.aL.needsUpdate = true; puffs.visible = fall.visible = K.parts > 0;
 
     // the camera: behind the ship, turned a little into the next bend
     const mx = (r.x - 180) * S, ease = fresh ? 1 : 1 - Math.exp(-dt * 9), slow = fresh ? 1 : 1 - Math.exp(-dt * 3.2);
-    cam.x += (mix(mid(r.d + 60), mx, 0.62) - cam.x) * ease; cam.look += (mix(mid(r.d + 330), mx, 0.35) - cam.look) * slow; cam.roll += (-r.lean * 0.10 - cam.roll) * ease; cam.fov += (mix(60, 70, clamp((r.speed - 200) / 260, 0, 1)) - cam.fov) * slow;
+    cam.x += (mix(mid(r.d + 60), mx, 0.62) - cam.x) * ease; cam.look += (mix(mid(r.d + 330), mx, 0.35) - cam.look) * slow; cam.roll += (-r.lean * 0.10 - cam.roll) * ease; cam.fov += (mix(60, 70, clamp((r.speed - 200) / 260, 0, 1)) + (r.boost ? 7 : 0) - cam.fov) * slow;
     const wide = camera.aspect, hv = wide < 0.8 ? 2 * Math.atan(Math.tan(cam.fov * Math.PI / 360) * 0.8 / wide) * 180 / Math.PI : cam.fov;
     camera.fov = Math.min(82, hv); camera.updateProjectionMatrix();
-    let tail = 0; for (const o of r.ships) tail = Math.max(tail, (r.d - o.d) * S); cam.back += (Math.min(9, tail) - cam.back) * slow;
+    let tail = 0; for (const o of r.ships) { const b = (r.d - o.d) * S; if (b < 11) tail = Math.max(tail, b); } cam.back += (Math.min(7, tail) - cam.back) * (1 - Math.exp(-dt * 1.6));
     camera.position.set(cam.x + (r.shake ? (Math.random() - 0.5) * r.shake * 0.06 : 0), 7.3 + (r.shake ? (Math.random() - 0.5) * r.shake * 0.05 : 0) + cam.back * 0.42, z + 11.6 + cam.back * 0.95);
     aim.set(mix(cam.x, cam.look, 0.55), 0, z - 9.5 - (opts.foot() * 9)); camera.up.set(Math.sin(cam.roll), Math.cos(cam.roll), 0); camera.lookAt(aim); camera.updateMatrixWorld();
     fall.material.uniforms.uC.value.copy(camera.position).add(V3.set(0, -2, -20));

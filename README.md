@@ -2,14 +2,23 @@
 
 A canyon race for up to four players, made for [beepbopboop](https://beepbopboop.app).
 
-Everyone flies the same canyon. Shave past a wall, or line up with a rival, and your multiplier climbs. Touch the rock once and you're out. The highest score wins. Bots fill the empty seats, so you can play alone too.
+Race down the canyon and take your rivals with you. The highest score wins. Bots fill the empty seats, so you can play alone too, and they get better each time you beat them all. When the last player is out, bots still flying score for a few seconds more.
 
-- **Phone:** drag to steer, or hold the arrows at the bottom.
-- **Keyboard:** left and right, or A and D. Space starts.
+- **Your ship has a hull.** Rock, bolts and bumps wear it down: it burns, then smokes, then it's over. Taking out a rival gives some back.
+- **Guns** hit whoever is right in front of you. Hold them too long and they overheat.
+- **Boost** shoots you ahead. It fills up when you shave a wall or trail a rival. One wall pays for about a second, then leave it or cross to the other.
+- **Bump** a rival off its line, into the wall if you can. On your boost you hit harder.
+- **In front, points count double,** but everyone behind can shoot at you. Fall too far back and the storm gets you.
+
+| | Steer | Fire | Boost |
+|---|---|---|---|
+| Phone | drag | by itself when a rival is in front of you, or hold FIRE | flick up, or hold BOOST |
+| Keyboard | left and right, or A and D | space | up, W or shift |
 
 ## Files
 
-- `game/index.html`: the race, the rules, the score and the flat drawing. Plain JavaScript, no build step.
+- `game/race.js`: the rules. The canyon, how a ship flies, what hurts it, guns, bumps, points, and how bots decide. No drawing and no network, so it can be tested on its own.
+- `game/index.html`: the race as you play it: controls, the room with the others, the score, and the flat drawing. Plain JavaScript, no build step.
 - `game/look.js`: draws the same race in 3D. It only draws, it never changes the race.
 - `game/three.js`: the parts of [three.js](https://threejs.org) 0.188 that `look.js` uses, in one file. Its MIT licence is in `game/three.LICENSE.txt`.
 - `game/multiplayer.js`: beepbopboop's multiplayer library.
@@ -22,6 +31,13 @@ python3 -m http.server 8000 --directory game
 ```
 
 Open `http://localhost:8000` in two tabs and they find each other.
+
+## How the players stay together
+
+- Everyone builds the same canyon from one number, and the host moves one pace line down it. A ship sends only how far left or right it is, and how far ahead of that line or behind it.
+- **Bumps:** each browser throws only its own ship, and tells the other how hard, in case the other didn't see it.
+- **Bolts:** the one who fires says who was hit, because that is where they aimed. A bot's bolts are judged by the player they fly at.
+- **Bots** are flown by the host, by the same rules as everyone.
 
 ## The 3D look
 

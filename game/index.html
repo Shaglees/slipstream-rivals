@@ -44,18 +44,18 @@ button:active{transform:scale(.97)}
 
   <div class="veil" id="start">
     <h1>SLIPSTREAM<br><span>RIVALS</span></h1>
-    <div class="sub">Everyone flies the same canyon. Shave past a wall, or line up
-      with a rival, and your multiplier climbs. It drains the whole time.
-      Touch the rock once and you're out. The highest score wins.</div>
+    <div class="sub">Race down the canyon, and take your rivals with you. Knock them
+      into the rock, or shoot from behind. Shave the walls and sit in a slipstream
+      to fill your boost. In front, points count double. The highest score wins.</div>
     <button id="btnStart">Play</button>
-    <div class="pill" id="how">&larr; &rarr; or drag to steer</div>
+    <div class="pill" id="how">&larr; &rarr; steer &middot; space fires &middot; &uarr; boosts</div>
   </div>
 
   <div class="veil off" id="over">
     <div class="pill" id="result">RUN OVER</div>
     <div class="big" id="finalScore">0</div>
     <div class="pill" id="finalBest">best 0</div>
-    <div class="pill" id="finalGraze">0 grazes &middot; best combo x1.0</div>
+    <div class="pill" id="finalGraze">&nbsp;</div>
     <div class="sub" id="table"></div>
     <button id="btnAgain">Again</button>
   </div>
@@ -68,30 +68,19 @@ button:active{transform:scale(.97)}
 
 <script type="module">
 import { join } from "./multiplayer.js";
-const room = await join({ size: 4, slack: 15 });
+import * as R from "./race.js";
+const room = await join({ size: 4, slack: 20 });
 (function () {
 
 // ---------- constants ----------
-var ROW_H      = 22;      // world height of one canyon slice
-var TOUCH      = false;   // the arrows at the bottom are for fingers only
+var ROW_H      = R.ROW;   // the rules are in race.js
+var TOUCH      = false;   // the buttons at the bottom are for fingers only
 try { TOUCH = matchMedia("(any-pointer: coarse)").matches; } catch (e) {}
-var PAD_H      = 0, SHIP_LIFT = 120;   // the arrows' height, and the ship's distance from the bottom above them: measure() sets both
-var SHIP_R     = 9;       // ship collision radius
-var STEER      = 520;     // px/s from a held key or pad
-var LANE       = 30;      // each seat flies this far behind the one before, so nobody covers anybody. Bots fly ahead, where everyone sees them
-var RUNUP      = 600;     // the straight before the canyon: the 3 second countdown
-var STEER_ACC  = STEER / 0.15;  // px/s^2: 150 ms from nothing to full
-var DRAG_MAX   = 900;     // px/s, the most a direct drag pulls the ship
-var GRAZE_D    = 16;      // clearance under which a wall counts as grazed
-var COMBO_MAX  = 8;
-var COMBO_GAIN = 0.42;
-var COMBO_DECAY= 0.62;    // per second — safe flying bleeds you back to x1
-// The corridor has to be narrow enough that the sweep can actually reach a
-// parked ship: the centre can only travel W/2 - hw, so a half-width near W/2
-// makes idling survivable no matter how hard the canyon swings.
-var HW_START   = 84;      // starting canyon half-width
-var HW_MIN     = 38;
-var SPEED_0    = 200;
+var PAD_H      = 0, SHIP_LIFT = 120;   // the buttons' height, and the ship's distance from the bottom above them: measure() sets both
+var SHIP_R     = R.R;
+var LANE       = 30;      // at the start each seat stands this far behind the one before. Bots stand ahead, something to chase
+var SHIPS      = 4;       // bots fill the empty seats
+var EASY       = 0.2;     // how good they are in the first heat, from 0 to 1
 var STEP       = 1 / 60;
 var REDUCED    = false;
 try { REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) {}
@@ -116,17 +105,19 @@ var W = 360, H = 640, playH = 540, K = 1, L = 0, dpr = 1;   // L: left edge of t
 var mode = "start";                       // start | run | watch | over | paused
 var rows = [], rnd = null;                // rows[k] is the slice at distance k * ROW_H
 var heat = 0, finished = 0;               // the heat I have the canyon of, the last heat I reported
-var dist = 0, camD = 0;                   // how far I am, what the screen is centred on
-var shield = 0, jump = false, frozen = false;
+var camD = 0;                             // how far I am, what the screen is centred on
+var jump = false, frozen = false;
 var wantGo = false, askAt = 0, scoreAt = 0;
 var seen = {};                            // the others: last flying state, for their crash
-var rivals = [], trails = {}, lined = false;   // who else flies in this frame, what they leave behind, am I in their line
-var shipX = 180, shipVX = 0, targetX = null;
-var speed = SPEED_0;
-var score = 0, shownScore = 0, combo = 1, bestCombo = 1, grazes = 0;
-var best = parseInt(store.get("slipstream-best", "0"), 10) || 0;
-var flash = 0, shake = 0, teach = 0;
-var axis = 0;                             // -1 / 0 / +1 from keys or pads
+var rivals = [], trails = {};             // who else flies in this frame, and what they leave behind
+var me = R.ship(), targetX = null;        // my ship: where it is, its hull, its tank, its score
+var bolts = [], guns = {}, hits = {}, hitAt = 0;   // what flies through the air, when each ship fires next, my hits still to be told
+var met = {}, by = null, hurt = 0, trigger = false, flick = false, news = [];   // who just touched whom, who hit me last, and what to say about it
+var sims = {}, told = "", toldAt = 0;     // the bots, in the host's browser only
+var shownScore = 0;
+var best = parseInt(store.get("slipstream-best-2", "0"), 10) || 0;
+var flash = 0, shake = 0, teach = 0, downs = 0, overAt = 0;
+var axis = 0;                             // -1 / 0 / +1 from keys
 var parts = [], PART_N = 90;
 for (var i = 0; i < PART_N; i++) parts.push({ life: 0, x: 0, y: 0, vx: 0, vy: 0, r: 1, hue: 0 });
 
@@ -141,11 +132,12 @@ function audioInit() {
     actx.onstatechange = function () { try { if (actx.state !== "running" && actx.state !== "closed") actx.resume(); } catch (e) {} };
   } catch (e) { actx = null; }
 }
-function blip(freq, dur, vol) {
+function blip(freq, dur, vol, to, shape) {
   if (!actx || actx.state !== "running") return;
   try {
     var o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
-    o.type = "triangle"; o.frequency.setValueAtTime(freq, t);
+    o.type = shape || "triangle"; o.frequency.setValueAtTime(freq, t);
+    if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(1e-4, t + dur);   // never ramp to 0 — it throws
     o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur + 0.02);
@@ -183,60 +175,23 @@ if (!test.flat) import("./look.js").then(function (m) {
 }).catch(flatten);
 function drawDeep(dt) {
   var ships = [], flying = mode === "run" || mode === "paused";
-  if (flying) ships.push({ me: true, n: room.me.n, x: shipX, d: dist, lean: tilt(), trail: trails.me, blink: Math.floor(shield * 8) % 2 === 1 });
-  rivals.forEach(function (o) { ships.push({ n: o.n, x: o.x, d: o.d, lean: lean(o.id, o.x), away: o.away, trail: trails[o.id] }); });
+  if (flying) ships.push({ me: true, n: room.me.n, x: me.x, d: me.d, lean: tilt(), trail: trails.me, hull: me.hull, on: me.on, blink: Math.floor(me.shield * 10) % 2 === 1 });
+  rivals.forEach(function (o) { ships.push({ n: o.n, x: o.x, d: o.d, lean: lean(o.id, o.x), away: o.away, trail: trails[o.id], hull: o.hull, on: o.on, blink: o.shield && Math.floor(performance.now() / 100) % 2 === 1 }); });
   var k = Math.max(0, camD / ROW_H), i = Math.floor(k), mid = rowAt(i).cx + (rowAt(i + 1).cx - rowAt(i).cx) * (k - i);
-  try { view.draw({ ships: ships, row: rowAt, key: rows, x: flying ? shipX : mid, d: camD, lean: flying ? tilt() : 0, speed: speedAt(camD), lined: flying && lined,
-    flash: flying ? flash : 0, graze: shipX - mid, racing: mode === "run", shake: REDUCED ? 0 : shake, dim: mode === "over" || mode === "paused" }, dt); }
+  try { view.draw({ ships: ships, bolts: bolts, row: rowAt, key: cy.rows, x: flying ? me.x : mid, d: camD, lean: flying ? tilt() : 0, speed: speedAt(camD) * (flying && me.on ? 1 + R.BOOST : 1), lined: flying && me.lined, boost: flying && me.on,
+    flash: flying ? flash : 0, graze: flying ? me.side : 0, racing: mode === "run", shake: REDUCED ? 0 : shake, dim: mode === "over" || mode === "paused" }, dt); }
   catch (e) { console.error(e); flatten(); }
 }
 
 // ---------- canyon ----------
-// Time follows from distance, so every browser builds the same canyon and the
-// same speed from the seed alone.
-function timeAt(d) { return d <= 0 ? 0 : Math.sqrt(1764 + 0.42 * d) - 42; }
-function speedAt(d) { return SPEED_0 * (1 + timeAt(d) / 42); }
-function random(seed) {
-  return function () {
-    seed = seed + 0x6D2B79F5 | 0;
-    var t = Math.imul(seed ^ seed >>> 15, 1 | seed);
-    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
-  };
-}
-var genT = 0;   // advances once per generated slice — drives the sweep
-function newRow(prev) {
-  var t = timeAt(rows.length * ROW_H - 400), d = Math.min(1, t / 75);
-  var hw = Math.max(HW_MIN, HW_START - (HW_START - HW_MIN) * d) + Math.sin(t * 0.7) * 6;
-  genT++;
-  // The centre SWEEPS across the full width rather than being pulled back to
-  // the middle. A centre-seeking canyon is survivable by parking in the
-  // middle and never touching the controls, which makes idling a valid
-  // strategy — the one design failure this game cannot have.
-  var reach = Math.max(0, W / 2 - hw - 10);
-  var target = W / 2
-    + Math.sin(genT * 0.038) * reach * 0.86
-    + Math.sin(genT * 0.0111 + 2.1) * reach * 0.14;
-  var cx;
-  if (!prev) cx = W / 2;
-  else cx = prev.cx + (target - prev.cx) * 0.09 + (rnd() * 2 - 1) * (2 + 5 * d);
-  cx = Math.max(hw + 8, Math.min(W - hw - 8, cx));
-  return { cx: cx, hw: hw };
-}
-function seedCanyon(seed) {
-  rnd = random(seed); genT = Math.floor(rnd() * 500); rows = [];
-}
-function rowAt(k) {
-  if (k < 0) k = 0;
-  while (rows.length <= k) rows.push(newRow(rows[rows.length - 1]));
-  return rows[k];
-}
+var cy = R.canyon(1), rowAt = cy.row, speedAt = R.speedAt;
+function seedCanyon(seed) { cy = R.canyon(seed); rowAt = cy.row; }
 
 // ---------- run control ----------
 function reset() {
-  shipX = W / 2; shipVX = 0; targetX = null;
-  score = 0; shownScore = 0; combo = 1; bestCombo = 1; grazes = 0;
-  flash = 0; shake = 0; teach = 3.0; axis = 0;
+  me = R.ship(); targetX = null; finger = null; flick = trigger = false;
+  shownScore = 0; bolts = []; guns = {}; hits = {}; met = {}; by = null; news = [];
+  flash = 0; shake = 0; hurt = 0; teach = 6.0;
   for (var i = 0; i < parts.length; i++) parts[i].life = 0;
 }
 function setMode(m) {
@@ -248,18 +203,20 @@ function setMode(m) {
 // Opening the sound can freeze the page for a moment, so the heat is asked for just after.
 function startRun() { elAgain.textContent = "Starting"; audioInit(); wantGo = true; askAt = performance.now() + 150; }
 function endRun() {
-  if (score > best) { best = Math.floor(score); store.set("slipstream-best", String(best)); }
-  room.set({ fly: -heat, s: Math.floor(score) });
-  room.send("out", [heat, Math.floor(score)], "host");   // at once: a hidden tab draws no more frames
-  setMode("watch"); askAt = 0; flash = 0;
-  blip(150, 0.4, 0.22);
+  var score = Math.floor(me.score);
+  if (score > best) { best = score; store.set("slipstream-best-2", String(best)); }
+  room.set({ fly: -heat, s: score, h: 0, f: 0 });
+  room.send("out", [heat, score], "host");   // at once: a hidden tab draws no more frames
+  if (by && performance.now() - by.at < 4000) tell("down", by.n, [by.n, 0, room.me.n]);
+  crash(me.x, me.d); if (!REDUCED) shake = 16;
+  setMode("watch"); askAt = 0; flash = 0; hurt = 0;
+  blip(150, 0.5, 0.25, 40, "sawtooth");
 }
 function showOver() {
   var out = room.shared.out || {};
-  elScore.textContent = String(room.me.id in out ? out[room.me.id] : Math.floor(score));
+  elScore.textContent = String(room.me.id in out ? out[room.me.id] : Math.floor(me.score));
   elBest.textContent = "best " + best;
-  elGraze.textContent = grazes + (grazes === 1 ? " graze" : " grazes") +
-    " · best combo x" + bestCombo.toFixed(1);
+  elGraze.textContent = downs + " taken out · best combo x" + me.top.toFixed(1);
   var list = room.players.concat(bots()).filter(function (p) { return p.id in out; })
     .sort(function (a, b) { return out[b.id] - out[a.id]; });
   elTable.innerHTML = "";
@@ -270,72 +227,151 @@ function showOver() {
     div.textContent = (i + 1) + ". " + (p === room.me ? "You" : p.name) + "  " + out[p.id];
     elTable.appendChild(div);
   });
-  elAgain.textContent = "Again";
+  elAgain.textContent = "Again"; overAt = performance.now();
   setMode("over");
 }
-// ---------- bots ----------
-// A bot is a plan the host deals: how far it gets, how well it scores, its
-// swing. Where it flies follows from the canyon, so every browser works it out
-// and nothing about bots is sent while they fly.
-function bots() {
-  var out = room.shared.out || {}, list = [], all = heat && heat === room.shared.heat && room.shared.bots || {};
-  for (var n in all) if (!room.players.some(function (p) { return p.n === +n; }))
-    list.push({ id: "bot" + n, n: +n, name: "Bot " + BOTS[n % 4], plan: all[n], out: ("bot" + n) in out });
+// ---------- who flies ----------
+// A seat number names a ship in everything that is sent: a player's seat, or a bot's.
+function bots() {             // as the host says they are: hull, what they do, score
+  var b = heat && heat === room.shared.heat && room.shared.b || {}, list = [];
+  for (var n in b) if (Array.isArray(b[n]) && !room.players.some(function (p) { return p.n === +n; }))
+    list.push({ id: "bot" + n, n: +n, name: "Bot " + BOTS[n % 4], bot: true, hull: b[n][0], f: b[n][1], score: b[n][2] });
   return list;
 }
-function botAt(b, d) {        // null once it has crashed
-  if (d >= b.plan[0]) return null;
-  var k = Math.round(d / ROW_H), cx = 0, lo = 0, hi = W;
-  for (var i = k - 1; i <= k + 3; i++) cx += rowAt(i).cx / 5;
-  for (i = Math.floor((d - SHIP_R) / ROW_H); i <= Math.ceil((d + SHIP_R) / ROW_H); i++) {
-    lo = Math.max(lo, rowAt(i).cx - rowAt(i).hw + SHIP_R + 3); hi = Math.min(hi, rowAt(i).cx + rowAt(i).hw - SHIP_R - 3);
-  }
-  var swing = Math.sin(d * 0.0052 + b.plan[2]) * 0.62 + Math.sin(d * 0.0121 + b.plan[2] * 2) * 0.38;
-  if (d < 0) swing = (b.n - 1.5) * 0.4 * Math.min(1, -d / 200) + swing * Math.max(0, 1 + d / 200);
-  var x = Math.max(lo, Math.min(hi, cx + swing * (rowAt(k).hw - SHIP_R - 5)));
-  var left = (b.plan[0] - d) / 130;                       // it drifts into the wall it is closest to
-  if (left < 1) x += ((x < cx ? lo - 6 : hi + 6) - x) * (1 - left) * (1 - left);
-  return x;
-}
-function botScore(b, d) { return Math.floor(Math.max(0, Math.min(d, b.plan[0])) * 0.06 * b.plan[1]); }
-function dealBots() {         // about as good as the best of us was in the last heat
-  var far = Math.max(1800, Math.min(20000, room.shared.far || 3200)), plan = {}, free = [];
-  for (var n = 0; n < 4; n++) if (!room.players.some(function (p) { return p.n === n; })) free.push(n);
-  free.slice(0, Math.max(0, SHIPS - room.players.length)).forEach(function (n, i) {
-    plan[n] = [Math.round(far * (i ? 0.45 + Math.random() * 0.4 : 0.75 + Math.random() * 0.55)),
-      1.2 + Math.random() * 0.6, Math.random() * 6];
-  });
-  return plan;
-}
-function lane(p) { return (p.plan ? -p.n : p.n) * LANE; }   // how far behind the pace line
+function nameOf(n) { var p = room.players.concat(bots()).find(function (p) { return p.n === n; }); return p ? p.name : "A rival"; }
 function look() {             // everyone else who flies now, and where: once a frame
-  var s = room.shared, out = s.out || {}, mine = mode === "run" || mode === "paused" ? dist + room.me.n * LANE : camD, was = seen;
+  var s = room.shared, out = s.out || {}, was = seen, base = mode === "run" || mode === "paused" ? me.d - me.off : camD;
   seen = {}; rivals = [];
+  function add(p, at, hull, f) {
+    var d = base + R.clamp(at.y, R.LAST - 60, R.AHEAD + 60), w = cy.room(at.x, d);
+    var o = { id: p.id, n: p.n, name: p.name, bot: !!p.bot, away: !!p.away, off: at.y, d: d, x: R.clamp(at.x, Math.min(w.lo, w.hi), w.hi), vx: at.vx, hull: hull, gun: !!(f & 1), on: !!(f & 2), shield: !!(f & 4) };
+    rivals.push(o); seen[o.id] = o; trail(o.id, o.d, o.x);
+  }
   room.players.forEach(function (p) {
     if (p === room.me) return;
-    var at = p.at(), d = mine - p.n * LANE;
-    if (at && heat && p.state.fly === heat && !(p.id in out)) rivals.push({ id: p.id, n: p.n, name: p.name, away: p.away, d: d, x: at.x });
-    else if (was[p.id] && at) crash(at.x, d);
+    var at = p.at(), st = p.state;
+    if (at && heat && st.fly === heat && !(p.id in out)) add(p, at, num(st.h, 100), p.away ? 0 : num(st.f, 7));
   });
-  if (s.run) bots().forEach(function (b) {
-    var d = mine - lane(b), x = b.out ? null : botAt(b, d);
-    if (x !== null) rivals.push({ id: b.id, n: b.n, name: b.name, d: d, x: x });
-    else if (was[b.id]) crash(was[b.id].x, d);
-  });
-  rivals.forEach(function (o) {
-    var wall = rowAt(Math.round(o.d / ROW_H));
-    o.x = Math.max(wall.cx - wall.hw + SHIP_R, Math.min(wall.cx + wall.hw - SHIP_R, o.x));
-    seen[o.id] = o; trail(o.id, o.d, o.x);
-  });
-  if (mode === "run") trail("me", dist, shipX); else delete trails.me;
-  for (var id in trails) if (id !== "me" && !seen[id]) delete trails[id];
+  if (s.run) bots().forEach(function (b) { var at = room.thing("b" + b.n); if (at && b.hull > 0) add(b, at, num(b.hull, 100), num(b.f, 7)); });
+  for (var id in was) if (!seen[id] && s.run && !(room.player(id) && room.player(id).away)) { var o = was[id]; crash(o.x, base + o.off); }
+  if (mode === "run") trail("me", me.d, me.x); else delete trails.me;
+  for (id in trails) if (id !== "me" && !seen[id]) delete trails[id];
 }
-function crash(x, d) { burst(x, d, 26, 8, 220); }
+function crash(x, d) { burst(x, d, 34, 8, 220); blip(190, 0.35, 0.12, 50, "sawtooth"); }
 function trail(id, d, x) {
   var t = trails[id] || (trails[id] = []), last = t[t.length - 1];
-  if (last && (d < last.d || d - last.d > 120)) t.length = 0;
+  if (last && (d < last.d - 4 || d - last.d > 120)) t.length = 0;
   if (!t.length || d - t[t.length - 1].d > 6) t.push({ d: d, x: x });
   while (t.length > 18) t.shift();
+}
+function say(words) { news.push({ words: words, left: 2.2 }); if (news.length > 2) news.shift(); }
+
+// ---------- contact ----------
+// A bump is settled by both: each browser throws only its own ship, and tells
+// the other how hard, in case the other didn't see it. `met` keeps the two from
+// counting one bump twice. The host does the same for the bots.
+function fresh(a, b) { var k = a + "<" + b, now = performance.now(); if (now - (met[k] || -1e9) < 450) return false; met[k] = now; return true; }
+function tell(name, n, data) {   // to whoever flies seat n
+  var p = room.players.find(function (p) { return p.n === n; });
+  if (p === room.me) heard(name, data, room.me); else room.send(name, data, p ? p.id : "host");
+}
+// What others say comes from their browser, so it is checked: who may say it, how often, how much.
+function may(key, rate, most) { var now = performance.now(), t = met[key] || (met[key] = { n: most, at: now }); t.n = Math.min(most, t.n + (now - t.at) / 1000 * rate); t.at = now; if (t.n < 1) return false; t.n--; return true; }
+function heard(name, data, from) {       // data: [the seat it is for, how much, the seat it comes from]
+  if (!Array.isArray(data)) return;
+  var n = data[0], a = data[2], person = room.players.some(function (p) { return p.n === a; });
+  if (!(a >= 0 && a < SHIPS && a !== n) || (person ? from.n !== a : from.id !== room.host)) return;   // for itself, or the host for a bot
+  var mine = n === room.me.n, sim = !mine && room.isHost && sims[n], s = mine && mode === "run" ? me : sim && sim.hull > 0 ? sim : null;
+  if (!s || s.hull <= 0) return;
+  if (name === "down") {
+    if (!may("down" + a + n, 0.25, 1)) return;
+    s.score += R.DOWN; s.hull = Math.min(100, s.hull + R.MEND);
+    if (mine) { downs++; say("Took out " + nameOf(a) + "  +" + R.DOWN); blip(520, 0.25, 0.16, 1040); }
+  }
+  if (s.d < 0 || s.shield > 0 || typeof data[1] !== "number") return;
+  if (name === "hit") { for (var i = Math.min(4, data[1]), hit = 0; i >= 1; i--) if (may("hit" + a + n, 1.3 / R.GUN.every, 6)) hit++; if (hit) { s.hull -= R.GUN.harm * hit; blame(s, a); if (mine) ouch(0.5); } }
+  if (name === "bump" && fresh(n, a)) { R.shove(s, R.clamp(data[1], -360, 360)); blame(s, a, "told"); if (mine) thump(); }
+}
+function blame(s, n, how) { if (window.slipLog) slipLog.push([Math.round(room.time()), s === me ? room.me.n : s.n, n, s === me && how]); var b = { n: n, at: performance.now() }; if (s === me) by = b; else s.by = b; }
+function ouch(a) { hurt = Math.min(1, hurt + a); if (!REDUCED) shake = Math.max(shake, 5); blip(240, 0.09, 0.14, 90, "square"); }
+function thump() { if (!REDUCED) shake = Math.max(shake, 9); blip(110, 0.14, 0.28, 55, "square"); burst(me.x, me.d, 8, 190, 90); }
+function contact(dt) {        // my ship against the others, every step
+  if (me.d < 0) return;
+  rivals.forEach(function (o) {
+    if (o.d < 0 || o.away || me.shield > 0 || o.shield || !R.touching(me, o)) return;
+    if (fresh(room.me.n, o.n)) { var k = R.knock(me, o); R.shove(me, k[0]); blame(me, o.n, "saw"); thump(); tell("bump", o.n, [o.n, Math.round(k[1]), room.me.n]); }
+    else me.x += (me.x < o.x ? -1 : 1) * 70 * dt;      // and don't sit in each other
+  });
+}
+// Guns: every browser draws everyone's bolts from "this one is firing". Who is
+// hit by a player's bolt is for that player's screen to say, because that is
+// where it was aimed. A bot's bolts are for the one they fly at to judge.
+function fire(s, n, mine, dt) {
+  guns[n] = (guns[n] || 0) - dt;
+  if (s.gun && guns[n] <= 0) { guns[n] = R.GUN.every; var b = R.bolt(s); b.n = n; b.mine = mine; bolts.push(b); if (mine) blip(900, 0.05, 0.035, 420, "square"); }
+}
+function moveBolts(dt) {
+  var racing = mode === "run", mineToo = racing && me.d > 0 && me.shield <= 0;
+  if (racing) fire(me, room.me.n, true, dt);
+  rivals.forEach(function (o) { fire(o, o.n, false, dt); });
+  for (var i = bolts.length - 1; i >= 0; i--) {
+    var b = bolts[i], end = R.shoot(b, cy, dt), from = rivals.find(function (o) { return o.n === b.n; });
+    if (mineToo && !b.mine && R.struck(b, me, me.v * dt)) { end = "hit"; burst(me.x, me.d, 5, 8, 90); if (from && from.bot) { me.hull -= R.GUN.harm; blame(me, b.n); ouch(0.4); } }
+    else for (var j = 0; j < rivals.length && end !== "hit"; j++) { var o = rivals[j]; if (o.n === b.n || o.shield || !R.struck(b, o, speedAt(o.d) * dt)) continue;
+      end = "hit"; burst(o.x, o.d, 5, 8, 90);
+      if (b.mine && racing) { me.score += R.HIT; hits[o.n] = (hits[o.n] || 0) + 1; blip(1300, 0.04, 0.05); }
+      else if (from && from.bot && o.bot && room.isHost && sims[o.n]) { sims[o.n].hull -= R.GUN.harm; blame(sims[o.n], b.n); if (sims[b.n]) sims[b.n].score += R.HIT; } }
+    if (end === "rock") burst(b.x, b.d, 2, 190, 40);
+    if (end) bolts.splice(i, 1);
+  }
+  var now = performance.now();
+  if (now > hitAt) { for (var n in hits) { hitAt = now + 150; tell("hit", +n, [+n, hits[n], room.me.n]); } hits = {}; }   // a burst is one message
+}
+
+// ---------- bots ----------
+// The host flies them, by the same rules as everybody, and sends them along with its own ship.
+function seatBots() {
+  var all = {};
+  for (var n = 0; n < SHIPS; n++) if (!room.players.some(function (p) { return p.n === n; })) all[n] = [100, 0, 0];
+  return all;
+}
+function finishBots(line) {   // the last player is out: who still flies gets what the next few seconds would have brought
+  var all = Object.keys(sims).map(function (n) { return sims[n]; }), skill = typeof room.shared.skill === "number" ? room.shared.skill : EASY;
+  for (var i = 0; i < R.FINISH * 60; i++) { line += speedAt(line) * STEP;
+    all.forEach(function (z) { if (z.hull <= 0) return; var others = all.filter(function (o) { return o !== z && o.hull > 0; }), w = R.think(z, others, cy, skill, STEP); R.fly(z, w.want, w.go, cy, STEP); z.d = line + z.off; R.earn(z, others, cy, STEP); }); }
+}
+function flyBots(dt, line) {
+  var s = room.shared, list = bots(), people = [], now = performance.now();
+  for (var n in sims) if (!list.some(function (b) { return b.n === +n; })) { delete sims[n]; room.move(null, "b" + n); }   // somebody took the seat
+  if (mode === "run") people.push(me);
+  room.players.forEach(function (p) {
+    var at = p !== room.me && p.state.fly === heat && !p.away && !(p.id in s.out) && p.at();
+    if (at) people.push({ n: p.n, id: p.id, x: at.x, vx: at.vx, d: line + at.y, on: !!(num(p.state.f, 7) & 2), gun: !!(num(p.state.f, 7) & 1), safe: !!(num(p.state.f, 7) & 4) });
+  });
+  list.forEach(function (b) {
+    if (sims[b.n]) return;
+    var at = room.thing("b" + b.n), z = sims[b.n] = R.ship({ n: b.n, hull: b.hull, score: b.score, off: at ? at.y : b.n * LANE, x: at ? at.x : 180 + (b.n - 1.5) * 24 });
+    z.d = line + z.off; z.back = z.hull > 0 ? 0 : 4; z.jump = !at;
+  });
+  var all = list.map(function (b) { return sims[b.n]; }), steps = Math.max(1, Math.round(dt / STEP)), step = dt / steps, skill = typeof s.skill === "number" ? s.skill : EASY;
+  all.forEach(function (z) { if (z.hull > 0) z.d = line - speedAt(line) * dt + z.off; });   // where everyone draws it: the pace line and its own lead
+  while (steps--) all.forEach(function (z) {
+    if (z.hull <= 0) {
+      if (!z.back) { z.back = 5; z.on = z.gun = false; room.move(null, "b" + z.n); if (z.by && now - z.by.at < 4000) tell("down", z.by.n, [z.by.n, 0, z.n]); z.by = null; }
+      if ((z.back -= step) > 0) return;
+      var y = -70 - Math.random() * 70; Object.assign(z, R.ship({ off: y, d: line + y, score: z.score, shield: 2, tank: 0.5 }), { back: 0, mind: null, jump: true }); z.x = rowAt(Math.round(z.d / ROW_H)).cx;
+    }
+    var others = people.concat(all).filter(function (o) { return o !== z && !(o.hull <= 0); }), w = R.think(z, others, cy, skill, step);
+    R.fly(z, w.want, w.go, cy, step); R.trigger(z, w.gun, step); R.earn(z, others, cy, step);
+    if (z.d > 0 && z.shield <= 0) others.forEach(function (o) {
+      if (o === me || o.d < 0 || o.safe || o.shield > 0 || !R.touching(z, o) || !fresh(z.n, o.n)) return;   // my own ship looks after that itself
+      var k = R.knock(z, o); R.shove(z, k[0]); blame(z, o.n);
+      if (o.id) tell("bump", o.n, [o.n, Math.round(k[1]), z.n]); else if (fresh(o.n, z.n)) { R.shove(o, k[1]); blame(o, z.n); }
+    });
+  });
+  all.forEach(function (z) { if (z.hull > 0) { room.move({ x: z.x, y: z.off, jump: !!z.jump }, "b" + z.n); z.jump = false; } });
+  var b = {}, key = ""; all.forEach(function (z) { var f = (z.gun ? 1 : 0) + (z.on ? 2 : 0) + (z.shield > 0 ? 4 : 0), h = Math.max(0, Math.ceil(z.hull)); b[z.n] = [h, f, Math.floor(z.score)]; key += h + "," + f + ";"; });
+  if (key !== told && now > toldAt + 180 || now > toldAt + 2000) { told = key; toldAt = now; room.share({ b: b }); }
 }
 
 function alone() { return room.players.length < 2; }
@@ -354,68 +390,77 @@ function deal() {
   // Not one more than the last: two browsers that lost touch would both call theirs heat 2.
   var h = 1 + Math.floor(Math.random() * 1e9);
   if (room.shared.heat) room.move(null, "p" + room.shared.heat);
-  asked = ready = false;
-  room.share({ heat: h, seed: Math.floor(Math.random() * 1e9), out: {}, bots: dealBots(), run: true });
-  room.move({ x: 0, y: -RUNUP, jump: true }, "p" + h);
+  for (var n in sims) room.move(null, "b" + n);
+  asked = ready = false; sims = {}; told = "";
+  room.share({ heat: h, seed: Math.floor(Math.random() * 1e9), out: {}, b: seatBots(), run: true });
+  room.move({ x: 0, y: -R.RUNUP, jump: true }, "p" + h);
 }
 room.on("start", function () { if (asked && room.isHost && room.shared.run === false && !room.over) deal(); else ready = true; });
 // A new host who has just come in doesn't know the heat that is on: whoever flies it says so.
 room.on("host", function (p, isMe) {
   var s = room.shared, at = pace();
-  if (!isMe && s.run && at) room.send("was", [s.heat, s.seed, s.out, s.bots, at.y], "host");
+  if (!isMe && s.run && at) room.send("was", [s.heat, s.seed, s.out, s.b, at.y, s.skill], "host");
 });
 room.on("event", function (name, data, from) {
+  if (name === "hit" || name === "bump" || name === "down") return heard(name, data, from);
   if (!room.isHost) return;
   var s = room.shared;
   if (name === "go" && !s.run) { if (room.over) { asked = true; room.again(); } else if (!s.heat || ready) deal(); }
-  if (name === "was" && !s.heat && Array.isArray(data) && data[0] > 0 && data[2] && data[3] && Math.abs(data[4]) < 1e6) {
-    room.share({ heat: data[0], seed: num(data[1], 1e9), out: data[2], bots: data[3], run: true });
+  if (name === "was" && !s.heat && Array.isArray(data) && data[0] > 0 && plain(data[2]) && plain(data[3]) && Math.abs(data[4]) < 1e6) {
+    room.share({ heat: data[0], seed: num(data[1], 1e9), out: only(data[2], function (v) { return typeof v === "number"; }), b: only(data[3], function (v, n) { return n >= 0 && n < SHIPS && Array.isArray(v) && v.length === 3 && v.every(function (x) { return typeof x === "number"; }); }), skill: typeof data[5] === "number" ? R.clamp(data[5], 0, 1) : EASY, run: true });
     room.move({ x: 0, y: data[4], jump: true }, "p" + data[0]);
   }
   if (name === "out" && s.run && Array.isArray(data) && data[0] === s.heat && !(from.id in s.out)) {
-    var at = pace(), most = Math.max(0, (at ? at.y : 0) + 300) * 0.06 * COMBO_MAX;
+    var at = pace(), y = Math.max(0, (at ? at.y : 0) + 400), most = y * 0.06 * R.COMBO_MAX * R.LEAD + 500 + R.timeAt(y) * 60;
     share("out", from.id, num(data[1], most));
   }
 });
+function plain(o) { return !!o && typeof o === "object" && !Array.isArray(o); }
+function only(o, good) { var all = {}; for (var k in o) if (good(o[k], k)) all[k] = o[k]; return all; }
 function share(key, id, value) {
   var all = Object.assign({}, room.shared[key]); all[id] = value;
   var o = {}; o[key] = all; room.share(o);
 }
 function hostTick(dt) {
   var s = room.shared;
-  if (!room.isHost || !s.run) return;
-  var at = pace(), y = at ? at.y : Math.max(-RUNUP, dist);
-  if (mode !== "paused") y += speedAt(y) * dt;
+  if (!room.isHost) { sims = {}; told = ""; return; }
+  if (!s.run || heat !== s.heat) return;
+  var at = pace(), y = at ? at.y : Math.max(-R.RUNUP, me.d);
+  if (mode !== "paused") { y += speedAt(y) * dt; flyBots(dt, y); }
   room.move({ x: 0, y: y }, "p" + s.heat);
   var flew = room.players.filter(function (p) { return Math.abs(p.state.fly) === s.heat; });
   if (flew.length && flew.every(function (p) { return p.id in s.out || p.away; })) {
-    var out = Object.assign({}, s.out);
-    flew.forEach(function (p) { if (!(p.id in out)) out[p.id] = num(p.state.s, 1e6); });
-    bots().forEach(function (b) { out[b.id] = botScore(b, Infinity); });   // as far as it would have got
-    room.share({ run: false, out: out, far: Math.max(0, Math.round(y)) });
+    var out = Object.assign({}, s.out), top = 0, bot = [];
+    flew.forEach(function (p) { if (!(p.id in out)) out[p.id] = num(p.state.s, 1e6); top = Math.max(top, out[p.id]); });
+    finishBots(y); bots().forEach(function (b) { bot.push(out[b.id] = Math.floor(sims[b.n] ? sims[b.n].score : b.score)); });
+    // The bots learn: better after a heat they all lost, easier after one they all won.
+    var skill = typeof s.skill === "number" ? s.skill : EASY;
+    if (bot.length) skill = R.clamp(skill + (top > Math.max.apply(null, bot) ? 0.15 : top < Math.min.apply(null, bot) ? -0.05 : 0), 0.03, 1);
+    for (var n in sims) room.move(null, "b" + n);
+    sims = {}; room.share({ run: false, out: out, skill: skill });
   }
 }
-function dropIn(y) {       // onto the pace line, with a moment to find my bearings if it is already moving
-  dist = y; shipX = rowAt(Math.round(y / ROW_H)).cx + (room.me.n - 1.5) * 24; shipVX = 0;   // side by side: nobody is lined up without steering
-  targetX = null; jump = true;
-  shield = y > 0 ? 1.5 : 0;
+function dropIn(line) {    // onto the pace line, with a moment to find my bearings if it is already moving
+  me.off = -room.me.n * LANE; me.d = line + me.off; me.x = rowAt(Math.round(me.d / ROW_H)).cx + (room.me.n - 1.5) * 24; me.vx = 0;   // side by side
+  targetX = null; finger = null; jump = true; bolts = []; hits = {};
+  me.shield = me.d > 0 ? 1.5 : 0;
 }
 function roomTick(now, dt) {
   if (!room.me) return;
-  var s = room.shared, line = s.run && pace(), mine = line && line.y - room.me.n * LANE;
+  var s = room.shared, line = s.run && pace(), gap = line ? line.y + me.off - me.d : 0;
   if (s.heat && s.heat !== heat && line) {
-    ready = false; heat = s.heat; seedCanyon(s.seed); camD = mine; seen = {}; trails = {};
+    ready = false; heat = s.heat; seedCanyon(s.seed); camD = line.y; seen = {}; trails = {}; bolts = [];
     if (mode !== "start") wantGo = true;
   }
   if (wantGo) {
     if (s.run && heat === s.heat && line) {
-      wantGo = false; reset();
+      wantGo = false; reset(); downs = 0;
       if (room.me.id in s.out) setMode("watch");
-      else { dropIn(mine); room.set({ fly: heat, s: 0 }); setMode("run"); blip(520, 0.09, 0.16); }
+      else { dropIn(line.y); room.set({ fly: heat, s: 0, h: 100, f: 0 }); setMode("run"); blip(520, 0.09, 0.16); }
     } else if (!s.run && now > askAt) { room.send("go", 0, "host"); askAt = now + 300; }
   }
   if (mode === "watch" && s.run && !(room.me.id in s.out) && now > askAt) {
-    room.send("out", [heat, Math.floor(score)], "host"); askAt = now + 300;
+    room.send("out", [heat, Math.floor(me.score)], "host"); askAt = now + 300;
   }
   if (s.run === false && finished !== s.heat && Object.keys(s.out).length) { finished = s.heat; room.finish(s.out); }
   if (s.run === false && heat === s.heat && (mode === "watch" || mode === "run") && room.status !== "reconnecting") { frozen = false; showOver(); }
@@ -423,13 +468,14 @@ function roomTick(now, dt) {
 
   if (mode === "run" && line) {
     if (room.status === "reconnecting") frozen = true;
-    else if (frozen || Math.abs(mine - dist) > 300) { frozen = false; dropIn(mine); }
-    // stay in formation: a few percent faster or slower, never a visible jump;
+    else if (frozen || Math.abs(gap) > 300) { frozen = false; dropIn(line.y); }
+    // keep to the pace line: a few percent faster or slower, never a visible jump;
     // on the straight there is nothing to hit, so catch up quickly
-    else { var most = dist < 0 ? 0.8 : Math.abs(mine - dist) > 50 ? 0.25 : 0.06; dist += Math.max(-most, Math.min(most, (mine - dist) * 0.02)) * speed * dt; }
-    if (now > scoreAt) { room.set({ s: Math.floor(score) }); scoreAt = now + 2000; }
+    else { var most = me.d < 0 ? 0.8 : Math.abs(gap) > 50 ? 0.25 : 0.06; me.d += Math.max(-most, Math.min(most, gap * 0.02)) * speedAt(me.d) * dt; }
+    room.set({ h: Math.max(0, Math.ceil(me.hull)), f: (me.gun ? 1 : 0) + (me.on ? 2 : 0) + (me.shield > 0 ? 4 : 0) });
+    if (now > scoreAt) { room.set({ s: Math.floor(me.score) }); scoreAt = now + 2000; }
   }
-  if (mode === "run" || mode === "paused") camD = dist;
+  if (mode === "run" || mode === "paused") camD = me.d;
   else if (line) camD += (line.y - camD) * Math.min(1, dt * 4) + speedAt(camD) * dt;
 }
 
@@ -450,73 +496,39 @@ function burst(x, d, n, hue, spread) {
 
 // ---------- update ----------
 function update(dt) {
-  speed = speedAt(dist);
-  shield = Math.max(0, shield - dt);
   teach = Math.max(0, teach - dt);
 
   // steering: direct drag wins, else the held axis
   // The ship takes 150 ms to reach full steering speed and as long to stop:
   // long enough for the news of a turn to reach the others.
-  var want = axis * STEER;
+  var want = axis * R.STEER;
   if (targetX !== null) {
-    var gap = targetX - shipX, far = Math.abs(gap);
-    want = Math.sign(gap) * Math.min(DRAG_MAX, far * 14, Math.sqrt(1.4 * STEER_ACC * far));
+    var gap = targetX - me.x, far = Math.abs(gap);
+    want = Math.sign(gap) * Math.min(R.DRAG, far * 14, Math.sqrt(1.4 * R.ACC * far));
   }
-  shipVX += Math.max(-STEER_ACC * dt, Math.min(STEER_ACC * dt, want - shipVX));
-  shipX += shipVX * dt;
-  shipX = Math.max(SHIP_R, Math.min(W - SHIP_R, shipX));
+  if (flick && (me.tank <= 0.01 || !me.on && me.tank < 0.12)) flick = false;
+  var was = me.on, d0 = me.d, hull = me.hull, hit = R.fly(me, want, keys.up || held("boost") || flick, cy, dt);
+  me.v = (me.d - d0) / dt;
+  if (me.on && !was) { blip(160, 0.5, 0.14, 620, "sawtooth"); burst(me.x, me.d, 6, 190, 60); }
+  // A finger that steers can't also press: then the guns fire by themselves at whoever is in front of them.
+  trigger = keys.fire || held("fire");
+  var aimed = (TOUCH || targetX !== null) && rivals.some(function (o) { var a = o.d - me.d; return a > 20 && a < R.GUN.range * 0.9 && Math.abs(o.x - me.x) < R.GUN.wide + 2; });
+  R.trigger(me, me.d > 0 && (trigger || aimed), dt);
 
-  dist += speed * dt;
-
-  // Collision + graze against EVERY slice overlapping the ship's vertical
-  // extent, not just the nearest one. At the late-game scroll speed a slice
-  // crosses the ship in well under one step, so testing a single row would
-  // let the ship tunnel through a wall.
-  var i0 = Math.floor((dist - SHIP_R) / ROW_H), i1 = Math.ceil((dist + SHIP_R) / ROW_H);
-  var minClear = Infinity, hitX = 0;
-  for (var i = i0; i <= i1; i++) {
-    var r = rowAt(i);
-    var clear = r.hw - (Math.abs(shipX - r.cx) + SHIP_R);
-    if (clear < minClear) { minClear = clear; hitX = shipX < r.cx ? r.cx - r.hw : r.cx + r.hw; }
+  contact(dt);
+  if (hit) {
+    burst(me.x, me.d, 16, 8, 200); if (!REDUCED) shake = 13;
+    hurt = Math.min(1, hurt + 0.8); blip(150, 0.22, 0.25, 60, "sawtooth"); flick = false;
+    if (finger) { finger = null; targetX = null; }      // thrown off the line: the finger starts again from here
   }
-  if (dist < 0 || shield > 0) {   // the run-up, or just dropped in: the wall holds you
-    var here = rowAt(Math.round(dist / ROW_H)), give = here.hw - SHIP_R - 1;
-    shipX = Math.max(here.cx - give, Math.min(here.cx + give, shipX));
-    return;
-  }
-
-  if (minClear !== Infinity && minClear <= 0) {
-    burst(shipX, dist, 26, 8, 220);
-    if (!REDUCED) shake = 14;
-    endRun();
-    return;
-  }
-
-  // grazing: the risk dimension. Combo only climbs while you're inside the
-  // graze band, and bleeds off constantly — flying safe is worth almost zero.
-  // A rival's line is worth less, because a rival who flies well is a guide.
-  lined = rivals.some(function (o) { return Math.abs(o.x - shipX) < LINE_D; });
-  var grazing = minClear !== Infinity && minClear < GRAZE_D;
-  if (grazing) {
-    combo = Math.min(COMBO_MAX, combo + COMBO_GAIN * dt * (1 + (GRAZE_D - minClear) / GRAZE_D));
-    if (combo > bestCombo) bestCombo = combo;
-    if (Math.random() < dt * 26) {
-      burst(hitX, dist + (Math.random() * 20 - 10), view ? 3 : 1, 190, 40);
-      grazes++;
-      if (Math.random() < 0.25) blip(760 + combo * 60, 0.05, 0.05);
-    }
+  R.earn(me, rivals.filter(function (o) { return !o.away; }), cy, dt);
+  if (me.grazing) {
+    if (Math.random() < dt * 26) { burst(me.x + me.side * SHIP_R, me.d + (Math.random() * 20 - 10), view ? 3 : 1, 190, 40); if (Math.random() < 0.25) blip(760 + me.combo * 60, 0.05, 0.05); }
     flash = Math.min(1, flash + dt * 5);
-  } else if (lined && combo < LINE_MAX) {
-    combo = Math.min(LINE_MAX, combo + COMBO_GAIN * 0.8 * dt);
-    if (combo > bestCombo) bestCombo = combo;
-    flash = Math.max(0, flash - dt * 3);
-  } else {
-    combo = Math.max(1, combo - COMBO_DECAY * dt);
-    flash = Math.max(0, flash - dt * 3);
-  }
-
-  score += speed * dt * 0.06 * combo;
-  shownScore += (score - shownScore) * 0.22;
+  } else flash = Math.max(0, flash - dt * 3);
+  shownScore += (me.score - shownScore) * 0.22;
+  hurt = Math.max(0, hurt - dt * 2.2);
+  if (me.hull <= 0) endRun();
 }
 function moveParts(dt) {
   for (var j = 0; j < parts.length; j++) {
@@ -527,9 +539,6 @@ function moveParts(dt) {
 }
 
 // ---------- render ----------
-var LINE_D     = 14;      // this close to a rival's line counts as lined up
-var LINE_MAX   = 4;       // the most a rival's line can give; more takes a wall
-var SHIPS      = 3;       // bots fill the empty seats up to this many ships
 var BOTS = ["Rook", "Comet", "Pip", "Dune"];
 var COLORS = ["#ffd166", "#8cf59b", "#ff9f6b", "#c3a6ff"];
 function lean(id, x) {        // the others lean by how they are seen to move
@@ -538,14 +547,18 @@ function lean(id, x) {        // the others lean by how they are seen to move
   return o.a;
 }
 var leans = {};
-function tilt() { return Math.max(-0.5, Math.min(0.5, shipVX / 900)); }
-function ship(x, y, angle, color) {
+function tilt() { return Math.max(-0.5, Math.min(0.5, me.vx / 900)); }
+function ship(x, y, angle, color, hull, on) {
   ctx.save();
   ctx.translate(x, y); ctx.rotate(angle);
+  if (on) { ctx.fillStyle = "#fff2c4"; ctx.beginPath(); ctx.moveTo(-5, SHIP_R - 2); ctx.lineTo(0, SHIP_R + 16 + Math.random() * 8); ctx.lineTo(5, SHIP_R - 2); ctx.fill(); }
   ctx.fillStyle = color;
   ctx.beginPath();
   ctx.moveTo(0, -SHIP_R - 4); ctx.lineTo(SHIP_R, SHIP_R); ctx.lineTo(0, SHIP_R - 4); ctx.lineTo(-SHIP_R, SHIP_R);
   ctx.closePath(); ctx.fill();
+  // burns and holes, more with every hit
+  ctx.clip(); ctx.fillStyle = "#15100f";
+  for (var i = 0, n = Math.round((100 - hull) / 14); i < n; i++) { ctx.beginPath(); ctx.arc(Math.sin(i * 2.4 + 1) * SHIP_R * 0.6, Math.cos(i * 3.7) * SHIP_R * 0.8, 2 + i % 3, 0, 6.3); ctx.fill(); }
   ctx.restore();
 }
 function render(dt) {
@@ -562,14 +575,14 @@ function render(dt) {
 function controls() {
   if (!TOUCH) return;
   if (!view) { ctx.fillStyle = "#080c16"; ctx.fillRect(L - 20, playH, W - 2 * L + 40, H - playH + 20); }
-  ctx.fillStyle = view ? "rgba(8,16,32,.38)" : "#101828";
-  ctx.fillRect(8, playH + 12, W / 2 - 16, H - playH - 24);
-  ctx.fillRect(W / 2 + 8, playH + 12, W / 2 - 16, H - playH - 24);
-  ctx.fillStyle = teach > 0 && (Math.floor(teach * 4) % 2 === 0) ? "#7de3ff" : view ? "rgba(214,230,250,.75)" : "#4a5f85";
-  ctx.font = "600 26px system-ui,-apple-system,sans-serif";
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText("◀", W / 4, playH + (H - playH) / 2);
-  ctx.fillText("▶", W * 3 / 4, playH + (H - playH) / 2);
+  button(8, "FIRE", held("fire") ? 1 : 0, "#ff9f6b"); button(W / 2 + 4, "BOOST", me.on ? 1 : me.tank, "#7de3ff");
+}
+function button(x, name, full, color) {     // the boost button fills up as the tank does
+  var w = W / 2 - 12, h = H - playH - 18, y = playH + 8, live = mode === "run" && (name === "FIRE" || me.tank > 0.12);
+  ctx.fillStyle = view ? "rgba(8,16,32,.46)" : "#101828"; ctx.fillRect(x, y, w, h);
+  ctx.globalAlpha = 0.34; ctx.fillStyle = color; ctx.fillRect(x, y, w * Math.min(1, full), h); ctx.globalAlpha = 1;
+  ctx.fillStyle = live ? color : view ? "rgba(214,230,250,.6)" : "#4a5f85"; ctx.font = "800 17px system-ui,-apple-system,sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(name, x + w / 2, y + h / 2);
 }
 function text(words, x, y) {          // over snow, letters need a dark rim
   if (view) { ctx.lineJoin = "round"; ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(6,14,30,.62)"; ctx.strokeText(words, x, y); }
@@ -618,6 +631,14 @@ function drawFlat() {
   }
   ctx.stroke();
 
+  // rocks in the way, and bolts
+  for (i = Math.max(0, k0); i <= k1; i++) {
+    var post = rowAt(i).post; if (!post) continue;
+    ctx.beginPath(); ctx.arc(post.x, yOf(post.d), post.r, 0, 6.3); ctx.fillStyle = "#3a3034"; ctx.fill(); ctx.strokeStyle = "#ffb04a"; ctx.lineWidth = 2; ctx.stroke();
+  }
+  ctx.lineWidth = 2.5; ctx.lineCap = "round";
+  bolts.forEach(function (b) { ctx.strokeStyle = b.mine ? "#bdf1ff" : COLORS[b.n % 4]; ctx.beginPath(); ctx.moveTo(b.x, yOf(b.d)); ctx.lineTo(b.x, yOf(b.d) + 14); ctx.stroke(); });
+
   controls();
 
   // particles
@@ -632,7 +653,7 @@ function drawFlat() {
 
   // what they leave behind, the others, then me on top
   for (var id in trails) {
-    var t = trails[id], who = seen[id], color = id === "me" ? (lined ? "#ffffff" : "#7de3ff") : who ? COLORS[who.n % COLORS.length] : null;
+    var t = trails[id], who = seen[id], color = id === "me" ? (me.lined ? "#ffffff" : "#7de3ff") : who ? COLORS[who.n % COLORS.length] : null;
     if (!color) continue;
     ctx.strokeStyle = color; ctx.lineCap = "butt";
     for (i = 1; i < t.length; i++) {
@@ -644,59 +665,87 @@ function drawFlat() {
   rivals.forEach(function (o) {
     var y = yOf(o.d);
     ctx.globalAlpha = o.away ? 0.3 : 0.9;
-    ship(o.x, y, lean(o.id, o.x), COLORS[o.n % COLORS.length]);
-    ctx.fillStyle = COLORS[o.n % COLORS.length]; ctx.font = "600 11px system-ui,-apple-system,sans-serif";
-    ctx.textAlign = "center"; ctx.textBaseline = "top";
-    ctx.fillText(o.name, o.x, y + SHIP_R + 3);
+    if (!o.shield || Math.floor(performance.now() / 100) % 2) ship(o.x, y, lean(o.id, o.x), COLORS[o.n % COLORS.length], o.hull, o.on);
+    label(o, o.x, y + SHIP_R + 16);
     ctx.globalAlpha = 1;
   });
-  if ((mode === "run" || mode === "paused") && Math.floor(shield * 8) % 2 === 0)
-    ship(shipX, shipY, tilt(), flash > 0.2 ? "#ff9ae6" : "#7de3ff");
-
+  if ((mode === "run" || mode === "paused") && Math.floor(me.shield * 10) % 2 === 0)
+    ship(me.x, shipY, tilt(), flash > 0.2 ? "#ff9ae6" : "#7de3ff", me.hull, me.on);
 }
 
+function label(o, x, y) {             // a rival's name, and what is left of it
+  ctx.fillStyle = COLORS[o.n % COLORS.length]; ctx.font = "600 11px system-ui,-apple-system,sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+  text(o.name, x, y);
+  if (o.hull < 100) { ctx.fillStyle = "rgba(6,14,30,.7)"; ctx.fillRect(x - 15, y + 1, 30, 4); ctx.fillStyle = shade(o.hull); ctx.fillRect(x - 14, y + 2, 28 * Math.max(0, o.hull) / 100, 2); }
+}
+function shade(hull) { return hull > 60 ? "#8cf59b" : hull > 30 ? "#ffd166" : "#ff5f4a"; }
+function bar(x, w, name, full, color) {
+  var y = playH - 15;
+  ctx.fillStyle = "rgba(6,14,30,.62)"; ctx.fillRect(x - 2, y - 2, w + 4, 11); ctx.fillStyle = color; ctx.fillRect(x, y, w * Math.max(0, Math.min(1, full)), 7);
+  ctx.fillStyle = "#e8f2ff"; ctx.font = "700 10px system-ui,-apple-system,sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "bottom"; text(name, x, y - 3);
+}
+function edges(color, depth, a) {      // the rim of the screen in one color
+  ctx.globalAlpha = Math.min(1, a); var w = W - 2 * L, g = ctx.createRadialGradient(W / 2, playH * 0.5, Math.max(w, playH) * (0.72 - depth), W / 2, playH * 0.5, Math.max(w, playH) * 0.74);
+  g.addColorStop(0, color + "00"); g.addColorStop(1, color); ctx.fillStyle = g; ctx.fillRect(L - 20, -20, w + 40, H + 40); ctx.globalAlpha = 1;
+}
 function hud() {
-  var out = room.shared.out || {};
+  var out = room.shared.out || {}, racing = mode === "run" || mode === "paused";
+  if (racing) {
+    var storm = R.clamp((-me.off - 120) / 180, 0, 1);      // what comes up from behind when I fall back
+    if (storm > 0) { var g = ctx.createLinearGradient(0, playH, 0, playH * (1 - 0.75 * storm)); g.addColorStop(0, "rgba(236,243,255," + 0.9 * storm + ")"); g.addColorStop(1, "rgba(236,243,255,0)"); ctx.fillStyle = g; ctx.fillRect(L - 20, 0, W - 2 * L + 40, playH); }
+    if (hurt > 0.02) edges("#ff3020", 0.34, hurt * 0.75);
+    else if (me.hull < 30) edges("#ff3020", 0.2, 0.28 + 0.16 * Math.sin(performance.now() / 160));
+  }
   if (view) rivals.forEach(function (o) {      // names, over the ships
-    var at = view.spot(o.x, o.d, 1.5); if (!at.seen) return;
-    ctx.fillStyle = COLORS[o.n % COLORS.length]; ctx.font = "600 11px system-ui,-apple-system,sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
-    text(o.name, L + at.x * (W - 2 * L), at.y * H);
+    var at = view.spot(o.x, o.d, 1.5); if (!at.seen || at.y > playH / H) return;
+    label(o, L + at.x * (W - 2 * L), at.y * H - 5);
   });
   ctx.textAlign = "left"; ctx.textBaseline = "top";
   ctx.fillStyle = "#e8f2ff"; ctx.font = "700 30px system-ui,-apple-system,sans-serif";
   text(String(Math.floor(shownScore)), 16, 14);
   ctx.font = "600 15px system-ui,-apple-system,sans-serif";
-  ctx.fillStyle = combo > 1.15 ? "#ff7ade" : view ? "#c6d6ec" : "#5c718f";
-  text("x" + combo.toFixed(1) + (mode === "run" && lined ? "  lined up" : ""), 16, 50);
+  ctx.fillStyle = me.lead && racing ? "#ffd166" : me.combo > 1.15 ? "#ff7ade" : view ? "#c6d6ec" : "#5c718f";
+  text("x" + (me.combo * (me.lead && racing ? R.LEAD : 1)).toFixed(1) + (mode !== "run" ? "" : me.lead ? "  in front" : me.lined ? "  slipstream" : ""), 16, 50);
 
   var all = room.players.filter(function (p) { return Math.abs(p.state.fly) === heat; }).concat(bots());
   if (heat && all.length > 1) {
     ctx.font = "600 12px system-ui,-apple-system,sans-serif";
     all.forEach(function (p, i) {
-      var me = p === room.me, d = (mode === "run" || mode === "paused" ? dist + room.me.n * LANE : camD) - lane(p);
-      var has = p.id in out ? out[p.id] : p.plan ? botScore(p, d) : me ? Math.floor(score) : num(p.state.s, 1e6);
-      ctx.fillStyle = me ? "#7de3ff" : COLORS[p.n % COLORS.length];
-      ctx.globalAlpha = p.id in out || p.plan && d >= p.plan[0] ? 0.45 : 1;
-      text((me ? "You" : p.name) + "  " + has, 16, 76 + i * 16);
+      var mine = p === room.me, has = p.id in out ? out[p.id] : p.bot ? p.score : mine ? Math.floor(me.score) : num(p.state.s, 1e6);
+      ctx.fillStyle = mine ? "#7de3ff" : COLORS[p.n % COLORS.length];
+      ctx.globalAlpha = p.id in out || p.bot && p.hull <= 0 ? 0.45 : 1;
+      text((mine ? "You" : p.name) + "  " + has, 16, 76 + i * 16);
     });
     ctx.globalAlpha = 1;
   }
 
+  if (racing) {
+    var w = (W - 52) / 3; bar(14, w, "HULL", me.hull / 100, shade(me.hull)); bar(26 + w, w, me.hot ? "GUNS TOO HOT" : "GUNS", 1 - me.heat, me.hot ? "#ff5f4a" : "#ff9f6b"); bar(38 + 2 * w, w, "BOOST", me.tank, me.on ? "#ffffff" : "#7de3ff");
+    rivals.forEach(function (o) {              // who is behind me, and whether they are shooting
+      var a = me.d - o.d; if (a < (view ? 70 : 90) || a > 330) return;
+      var x = view ? L + R.clamp(view.spot(o.x, me.d - 30, 0.4).x, 0.05, 0.95) * (W - 2 * L) : o.x, y = playH - 34, big = o.gun ? 9 : 6;
+      ctx.fillStyle = COLORS[o.n % COLORS.length]; ctx.beginPath(); ctx.moveTo(x, y - big); ctx.lineTo(x + big, y + big * 0.7); ctx.lineTo(x - big, y + big * 0.7); ctx.closePath(); ctx.fill(); ctx.strokeStyle = "rgba(6,14,30,.7)"; ctx.lineWidth = 1.5; ctx.stroke();
+    });
+  }
+
   var note = room.status === "reconnecting" ? "Reconnecting" :
-    mode === "run" && dist < 0 ? String(Math.ceil(-dist / SPEED_0)) :
+    mode === "run" && me.d < 0 ? String(Math.ceil(-me.d / R.V0)) :
+    mode === "run" && me.off < R.STORM + 50 ? "Falling behind! Boost" :
     mode === "watch" ? "You're out. Watching the others" : "";
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
   if (note) {
-    ctx.textAlign = "center"; ctx.fillStyle = "#e8f2ff";
+    ctx.fillStyle = "#e8f2ff";
     ctx.font = "700 " + (note.length < 3 ? 54 : 18) + "px system-ui,-apple-system,sans-serif";
     text(note, W / 2, playH * 0.36);
   }
+  ctx.font = "700 15px system-ui,-apple-system,sans-serif";
+  news.forEach(function (n, i) { ctx.globalAlpha = Math.min(1, n.left * 2); ctx.fillStyle = "#ffd166"; text(n.words, W / 2, playH * 0.28 - i * 20); }); ctx.globalAlpha = 1;
 
   if (teach > 0 && mode === "run") {
-    ctx.textAlign = "center"; ctx.fillStyle = "rgba(125,227,255,.85)";
-    ctx.font = "600 14px system-ui,-apple-system,sans-serif";
-    text("shave the walls, or line up with a rival", W / 2, view ? playH - 26 : playH * 0.5);
+    ctx.fillStyle = "rgba(125,227,255,.9)"; ctx.font = "600 14px system-ui,-apple-system,sans-serif";
+    var tip = teach > 3 ? (TOUCH ? "drag to steer, your guns aim ahead" : "arrows steer, space fires, up boosts") : "shave a wall or trail a rival to fill your boost";
+    text(tip, W / 2, playH - 62);
   }
-
 }
 
 // ---------- loop ----------
@@ -712,12 +761,15 @@ function frame(now) {
     acc += dt;
     var n = 0;
     while (acc >= STEP && n++ < 5) { update(STEP); acc -= STEP; if (mode !== "run") break; }
+    if (acc > STEP * 5) acc = 0;
   }
   if (mode === "run") {
-    // Only sideways: how far along each ship is follows from the pace line and
-    // its seat, and sending that would cost messages and loosen the steering.
-    room.move({ x: shipX, y: 0, jump: jump }); jump = false;
+    // Sideways, and how far ahead of the pace line or behind it. The speed
+    // everyone shares isn't in it: that would cost messages and loosen the steering.
+    room.move({ x: me.x, y: me.off, jump: jump }); jump = false;
   }
+  if (mode !== "paused" && !frozen) moveBolts(Math.min(dt, 0.1));
+  news = news.filter(function (n) { return (n.left -= dt) > 0; });
   moveParts(dt);
   if (shake > 0) shake = Math.max(0, shake - dt * 40);
   render(dt);
@@ -736,16 +788,18 @@ setInterval(function () {
 }, 250);
 
 // ---------- input ----------
-var keys = {};
+var keys = {}, tapped = 0;
 window.addEventListener("keydown", function (e) {
   if (e.repeat) return;
-  var c = e.code;
+  var c = e.code, idle = e.timeStamp - tapped; if (c === "Space") tapped = e.timeStamp;
   if (c === "ArrowLeft" || c === "KeyA") { targetX = null; keys.l = 1; e.preventDefault(); }
   if (c === "ArrowRight" || c === "KeyD") { targetX = null; keys.r = 1; e.preventDefault(); }
+  if (c === "ArrowUp" || c === "KeyW" || c === "ShiftLeft" || c === "ShiftRight") { keys.up = 1; e.preventDefault(); }
+  if (c === "Space" && mode === "run") { keys.fire = 1; e.preventDefault(); return; }
   if (c === "KeyP" || c === "Escape") togglePause();
-  if (c === "Space" || c === "Enter") {
+  if (c === "Space" && mode !== "watch" || c === "Enter") {
     if (mode === "start") startRun();
-    else if (mode === "over") startRun();
+    else if (mode === "over") { if (performance.now() - overAt > (c === "Space" ? 1500 : 300) && idle > 900) startRun(); }   // whoever is still firing wants to see the score
     else if (mode === "paused") togglePause();
     e.preventDefault();
   }
@@ -755,9 +809,11 @@ window.addEventListener("keyup", function (e) {
   var c = e.code;
   if (c === "ArrowLeft" || c === "KeyA") keys.l = 0;
   if (c === "ArrowRight" || c === "KeyD") keys.r = 0;
+  if (c === "ArrowUp" || c === "KeyW" || c === "ShiftLeft" || c === "ShiftRight") keys.up = 0;
+  if (c === "Space") keys.fire = 0;
   syncAxis();
 });
-window.addEventListener("blur", function () { keys = {}; axis = 0; targetX = null; });
+window.addEventListener("blur", function () { keys = {}; axis = 0; targetX = finger = steers = null; pads.clear(); });
 function syncAxis() { axis = (keys.r ? 1 : 0) - (keys.l ? 1 : 0); }
 
 function toGame(e) {
@@ -766,38 +822,31 @@ function toGame(e) {
 }
 // Flat, the ship goes to the finger. In 3D the picture turns with the canyon, so
 // there the ship moves as far as the finger does: a finger at rest holds it still.
-var finger = null;
+var finger = null, steers = null;    // where the finger came down, and which one it is
 function touch(e, x) {
   if (!view) { finger = null; targetX = x; return; }
-  if (!finger) finger = { u: e.clientX, x: shipX };
-  targetX = Math.max(0, Math.min(W, finger.x + (e.clientX - finger.u) / cv.clientWidth * view.wide(dist) * 1.15));
+  if (!finger) finger = { u: e.clientX, x: me.x };
+  targetX = Math.max(0, Math.min(W, finger.x + (e.clientX - finger.u) / cv.clientWidth * view.wide(me.d) * 1.15));
 }
-var pads = new Map();
-function applyPads() {
-  var a = 0;
-  pads.forEach(function (side) { a += side; });
-  axis = Math.max(-1, Math.min(1, a));
-}
+var pads = new Map();         // which finger holds which button
+function held(name) { var on = false; pads.forEach(function (n) { if (n === name) on = true; }); return on; }
+var swipe = [];               // a quick flick upwards boosts too, for a thumb that is busy steering
 cv.addEventListener("pointerdown", function (e) {
   e.preventDefault();
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   if (mode !== "run") return;
   var p = toGame(e);
-  if (p.y >= playH) { pads.set(e.pointerId, p.x < W / 2 ? -1 : 1); applyPads(); }
-  else { finger = null; touch(e, p.x); }
+  if (p.y >= playH) pads.set(e.pointerId, p.x < W / 2 ? "fire" : "boost");
+  else if (steers === null || !e.isPrimary && !cv.hasPointerCapture(steers)) { steers = e.pointerId; finger = null; swipe = []; touch(e, p.x); }
 }, { passive: false });
 cv.addEventListener("pointermove", function (e) {
-  if (mode !== "run" || !e.buttons) return;      // a mouse steers only while its button is down
-  var p = toGame(e);
-  if (pads.has(e.pointerId)) return;          // a pad press stays a pad press
-  if (p.y < playH || targetX !== null) touch(e, p.x);
+  if (e.pointerId !== steers || mode !== "run" || !e.buttons) return;      // a mouse steers only while its button is down
+  swipe.push([e.timeStamp, e.clientX, e.clientY]); while (e.timeStamp - swipe[0][0] > 160) swipe.shift();
+  if (swipe[0][2] - e.clientY > 46 && Math.abs(swipe[0][1] - e.clientX) < 40) { flick = me.tank > 0.12; swipe = []; }
+  touch(e, toGame(e).x);
 });
 ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (t) {
-  cv.addEventListener(t, function (e) {
-    if (pads.delete(e.pointerId)) { applyPads(); return; }
-    targetX = null;
-    if (!pads.size) syncAxis();
-  });
+  cv.addEventListener(t, function (e) { pads.delete(e.pointerId); if (e.pointerId === steers) { steers = targetX = finger = null; } });
 });
 // iOS ignores user-scalable=no; block the gestures instead.
 ["gesturestart", "gesturechange"].forEach(function (t) {
@@ -817,12 +866,13 @@ measure();
 seedCanyon(1);
 room.set({ fly: 0, s: 0 });   // the others still have what I said before a reload
 setMode("start");
-if (TOUCH) document.getElementById("how").textContent = "drag to steer, or hold the arrows";
+if (TOUCH) document.getElementById("how").textContent = "drag to steer, flick up to boost";
 requestAnimationFrame(function (t) { prev = t; requestAnimationFrame(frame); });
 
 if (/[#&]net/.test(location.hash)) {   // for tests only
   window.room = room;
-  window.slip = function () { return { drawn: function (n) { return mode === "run" ? dist + (room.me.n - n) * LANE : camD - n * LANE; }, mode, heat, dist, x: shipX, vx: shipVX, score, row: rowAt, pads: axis, view: view, target: targetX, flat: flatten }; };
+  window.slip = function () { return { mode, heat, dist: me.d, x: me.x, vx: me.vx, score: me.score, me: me, row: rowAt, cy: cy, rivals: rivals, bolts: bolts, sims: sims, view: view, target: targetX, flat: flatten, think: R.think, camD: camD }; };
+  window.slipLog = []; 
 }
 })();
 </script>
