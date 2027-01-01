@@ -1,0 +1,32 @@
+# Push a change to the game on main and this submits that version to
+# beepbopboop. There is nothing to build. README.md says what happens next.
+#
+# This is for a public repo, where GitHub's own runners are free. Never point
+# a public repo at a runner on your own computer.
+name: Submit to beepbopboop
+
+on:
+  push:
+    branches: [main]
+    paths: ["game/**", beepbopboop.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: submit
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Submit
+        env:
+          BEEPBOPBOOP_TOKEN: ${{ secrets.BEEPBOPBOOP_TOKEN }}
+          BEEPBOPBOOP_API: ${{ vars.BEEPBOPBOOP_API || 'https://beepbopboop.app' }}
+        run: node .github/submit.mjs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"

@@ -23,6 +23,7 @@ Race down the canyon and take your rivals with you. The highest score wins. Bots
 - `game/three.js`: the parts of [three.js](https://threejs.org) 0.188 that `look.js` uses, in one file. Its MIT licence is in `game/three.LICENSE.txt`.
 - `game/multiplayer.js`: beepbopboop's multiplayer library.
 - `beepbopboop.json`: tells beepbopboop whose game this is and how to show it.
+- `.github/`: the job that submits each new version to beepbopboop.
 
 ## Try it on your computer
 
@@ -31,6 +32,16 @@ python3 -m http.server 8000 --directory game
 ```
 
 Open `http://localhost:8000` in two tabs and they find each other.
+
+## A new version
+
+Push a change to `game/` or `beepbopboop.json` on `main`, and the **Submit to beepbopboop** job sends it in. The run's page says how it ended:
+
+- **Live:** the checks passed and players have it. This needs **Updates go live by themselves** ticked on the game's review page.
+- **Waiting for a person:** the checks passed, but somebody has to approve it first. That is always so for another name, description, category, rating or picture, for a kind of warning the live version didn't have, and while a player's report on the game is open.
+- **Failed:** the run says why, and players keep the old version.
+
+The job signs in with a beepbopboop token from the account that owns the game. Make one under **Agent tokens** in beepbopboop's Settings and save it in this repo's Actions secrets as `BEEPBOPBOOP_TOKEN`. Never put it in a file: this repo is public. To run the job without a push, choose **Run workflow** on its page under **Actions**.
 
 ## How the players stay together
 
